@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -78,7 +79,14 @@ func NewClient(baseURL, apiToken string, httpClient *http.Client) (*Client, erro
 	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return nil, fmt.Errorf("invalid audiomuse base URL %q: query strings and fragments are not allowed", rawURL)
 	}
-	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	if parsed.RawPath != "" {
+		trimmedRaw := strings.TrimRight(parsed.RawPath, "/")
+		removed := len(parsed.RawPath) - len(trimmedRaw)
+		parsed.RawPath = trimmedRaw
+		parsed.Path = parsed.Path[:len(parsed.Path)-removed]
+	} else {
+		parsed.Path = strings.TrimRight(parsed.Path, "/")
+	}
 
 	if strings.ContainsAny(apiToken, "\r\n") {
 		return nil, errors.New("invalid audiomuse API token: must not contain control characters")
@@ -138,8 +146,14 @@ func (c *Client) SearchByText(ctx context.Context, query string, limit int) ([]T
 		return nil, err
 	}
 
+	type rawTrack struct {
+		ItemID     json.RawMessage `json:"item_id"`
+		Title      string          `json:"title"`
+		Author     string          `json:"author"`
+		Similarity float64         `json:"similarity"`
+	}
 	var respPayload struct {
-		Results []Track `json:"results"`
+		Results []rawTrack `json:"results"`
 	}
 	if err := json.Unmarshal(data, &respPayload); err != nil {
 		return nil, fmt.Errorf("audiomuse /api/clap/search: decode JSON response: %w", err)
@@ -148,18 +162,104 @@ func (c *Client) SearchByText(ctx context.Context, query string, limit int) ([]T
 		return nil, errors.New("audiomuse /api/clap/search: missing results array in response")
 	}
 
-	for i, tr := range respPayload.Results {
-		if !utf8.ValidString(tr.ItemID) || strings.TrimSpace(tr.ItemID) == "" {
-			return nil, fmt.Errorf("audiomuse /api/clap/search: results[%d].item_id must be non-blank valid UTF-8", i)
+	tracks := make([]Track, len(respPayload.Results))
+	for i, rt := range respPayload.Results {
+		if err := validateRawJSONString(rt.ItemID); err != nil {
+			return nil, fmt.Errorf("audiomuse /api/clap/search: results[%d].item_id %w", i, err)
+		}
+		var itemID string
+		if err := json.Unmarshal(rt.ItemID, &itemID); err != nil {
+			return nil, fmt.Errorf("audiomuse /api/clap/search: decode results[%d].item_id: %w", i, err)
+		}
+		if strings.TrimSpace(itemID) == "" {
+			return nil, fmt.Errorf("audiomuse /api/clap/search: results[%d].item_id must be non-blank", i)
+		}
+		tracks[i] = Track{
+			ItemID:     itemID,
+			Title:      rt.Title,
+			Author:     rt.Author,
+			Similarity: rt.Similarity,
 		}
 	}
 
-	return respPayload.Results, nil
+	return tracks, nil
+}
+
+func validateRawJSONString(raw json.RawMessage) error {
+	b := bytes.TrimSpace(raw)
+	if len(b) < 2 || b[0] != '"' || b[len(b)-1] != '"' {
+		return errors.New("must be a JSON string")
+	}
+	if !utf8.Valid(b) {
+		return errors.New("must be valid UTF-8")
+	}
+
+	inner := b[1 : len(b)-1]
+	for i := 0; i < len(inner); {
+		if inner[i] != '\\' {
+			i++
+			continue
+		}
+		if i+1 >= len(inner) {
+			return errors.New("contains trailing escape")
+		}
+		if inner[i+1] != 'u' {
+			i += 2
+			continue
+		}
+		if i+6 > len(inner) {
+			return errors.New("contains truncated \\u escape")
+		}
+		r1, ok := parseHex4(inner[i+2 : i+6])
+		if !ok {
+			return errors.New("contains invalid \\u escape")
+		}
+		if !utf16.IsSurrogate(r1) {
+			i += 6
+			continue
+		}
+		if r1 < 0xD800 || r1 > 0xDBFF {
+			return errors.New("contains unpaired low UTF-16 surrogate escape")
+		}
+		if i+12 > len(inner) || inner[i+6] != '\\' || inner[i+7] != 'u' {
+			return errors.New("contains unpaired high UTF-16 surrogate escape")
+		}
+		r2, ok := parseHex4(inner[i+8 : i+12])
+		if !ok || r2 < 0xDC00 || r2 > 0xDFFF {
+			return errors.New("contains unpaired high UTF-16 surrogate escape")
+		}
+		i += 12
+	}
+	return nil
+}
+
+func parseHex4(b []byte) (rune, bool) {
+	if len(b) != 4 {
+		return 0, false
+	}
+	var val rune
+	for _, ch := range b {
+		val <<= 4
+		switch {
+		case ch >= '0' && ch <= '9':
+			val |= rune(ch - '0')
+		case ch >= 'a' && ch <= 'f':
+			val |= rune(ch-'a') + 10
+		case ch >= 'A' && ch <= 'F':
+			val |= rune(ch-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return val, true
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody []byte) ([]byte, error) {
 	reqURL := *c.baseURL
 	reqURL.Path += path
+	if reqURL.RawPath != "" {
+		reqURL.RawPath += path
+	}
 
 	var bodyReader io.Reader
 	if reqBody != nil {
@@ -186,7 +286,6 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody []byte
 		return nil, c.scrubError(path, err)
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
 		_ = resp.Body.Close()
 	}()
 
@@ -201,6 +300,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody []byte
 	if resp.StatusCode != http.StatusOK {
 		apiErr := &APIError{StatusCode: resp.StatusCode}
 		_ = json.Unmarshal(data, apiErr)
+		apiErr.Class = c.redact(apiErr.Class)
+		apiErr.Message = c.redact(apiErr.Message)
+		apiErr.Detail = c.redact(apiErr.Detail)
 		return nil, fmt.Errorf("audiomuse %s: %w", path, apiErr)
 	}
 
@@ -215,6 +317,13 @@ type redactedError struct {
 func (e *redactedError) Error() string { return e.msg }
 func (e *redactedError) Unwrap() error { return e.err }
 
+func (c *Client) redact(s string) string {
+	if c.apiToken == "" || s == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, c.apiToken, "REDACTED")
+}
+
 func (c *Client) scrubError(path string, err error) error {
 	inner := err
 	for {
@@ -225,8 +334,8 @@ func (c *Client) scrubError(path string, err error) error {
 		inner = urlErr.Err
 	}
 
-	if c.apiToken != "" && strings.Contains(inner.Error(), c.apiToken) {
-		redacted := strings.ReplaceAll(inner.Error(), c.apiToken, "REDACTED")
+	redacted := c.redact(inner.Error())
+	if redacted != inner.Error() {
 		return &redactedError{
 			msg: fmt.Sprintf("audiomuse %s: %s", path, redacted),
 			err: inner,

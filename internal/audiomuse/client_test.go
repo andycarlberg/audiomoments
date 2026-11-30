@@ -36,12 +36,12 @@ func loadFixture(t *testing.T, name string) []byte {
 	return data
 }
 
-func writeFixture(t *testing.T, w http.ResponseWriter, statusCode int, name string) {
+func writeJSON(t *testing.T, w http.ResponseWriter, statusCode int, payload []byte) {
 	t.Helper()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
-	if _, err := w.Write(loadFixture(t, name)); err != nil {
-		t.Fatalf("write fixture %s: %v", name, err)
+	if _, err := w.Write(payload); err != nil {
+		t.Errorf("write JSON response: %v", err)
 	}
 }
 
@@ -153,8 +153,9 @@ func TestNewClient_Validation(t *testing.T) {
 	}
 
 	t.Run("nil httpClient uses working default client", func(t *testing.T) {
+		healthOK := loadFixture(t, "health_ok.json")
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeFixture(t, w, http.StatusOK, "health_ok.json")
+			writeJSON(t, w, http.StatusOK, healthOK)
 		}))
 		defer srv.Close()
 
@@ -169,53 +170,86 @@ func TestNewClient_Validation(t *testing.T) {
 }
 
 func TestClient_BasePathPrefix(t *testing.T) {
-	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.Method+" "+r.URL.Path)
-		switch r.URL.Path {
-		case "/audiomuse/api/health":
-			writeFixture(t, w, http.StatusOK, "health_ok.json")
-		case "/audiomuse/api/clap/search":
-			writeFixture(t, w, http.StatusOK, "clap_search_ok.json")
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
+	healthOK := loadFixture(t, "health_ok.json")
+	searchOK := loadFixture(t, "clap_search_ok.json")
 
-	client, err := audiomuse.NewClient(srv.URL+"/audiomuse/", "test-api-token", srv.Client())
-	if err != nil {
-		t.Fatalf("NewClient failed: %v", err)
-	}
-
-	if err := client.Health(context.Background()); err != nil {
-		t.Fatalf("Health failed: %v", err)
-	}
-	if _, err := client.SearchByText(context.Background(), "upbeat morning indie", 10); err != nil {
-		t.Fatalf("SearchByText failed: %v", err)
+	tests := []struct {
+		name           string
+		rawPrefix      string
+		wantHealthPath string
+		wantSearchPath string
+	}{
+		{
+			name:           "plain prefix",
+			rawPrefix:      "/audiomuse/",
+			wantHealthPath: "/audiomuse/api/health",
+			wantSearchPath: "/audiomuse/api/clap/search",
+		},
+		{
+			name:           "escaped slash prefix preserved",
+			rawPrefix:      "/my%2Fprefix/",
+			wantHealthPath: "/my%2Fprefix/api/health",
+			wantSearchPath: "/my%2Fprefix/api/clap/search",
+		},
 	}
 
-	want := []string{
-		"GET /audiomuse/api/health",
-		"POST /audiomuse/api/clap/search",
-	}
-	if !reflect.DeepEqual(paths, want) {
-		t.Errorf("request sequence = %v, want %v", paths, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				escaped := r.URL.EscapedPath()
+				paths = append(paths, r.Method+" "+escaped)
+				switch escaped {
+				case tt.wantHealthPath:
+					writeJSON(t, w, http.StatusOK, healthOK)
+				case tt.wantSearchPath:
+					writeJSON(t, w, http.StatusOK, searchOK)
+				default:
+					t.Errorf("unexpected path %q (escaped %q)", r.URL.Path, escaped)
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			client, err := audiomuse.NewClient(srv.URL+tt.rawPrefix, "test-api-token", srv.Client())
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+
+			if err := client.Health(context.Background()); err != nil {
+				t.Fatalf("Health failed: %v", err)
+			}
+			if _, err := client.SearchByText(context.Background(), "upbeat morning indie", 10); err != nil {
+				t.Fatalf("SearchByText failed: %v", err)
+			}
+
+			want := []string{
+				"GET " + tt.wantHealthPath,
+				"POST " + tt.wantSearchPath,
+			}
+			if !reflect.DeepEqual(paths, want) {
+				t.Errorf("request sequence = %v, want %v", paths, want)
+			}
+		})
 	}
 }
 
 func TestClient_AuthHeader(t *testing.T) {
+	healthOK := loadFixture(t, "health_ok.json")
+	searchOK := loadFixture(t, "clap_search_ok.json")
+
 	t.Run("sends Bearer header when token is configured", func(t *testing.T) {
 		var gotHeaders []string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotHeaders = append(gotHeaders, r.Header.Get("Authorization"))
 			switch r.URL.Path {
 			case "/api/health":
-				writeFixture(t, w, http.StatusOK, "health_ok.json")
+				writeJSON(t, w, http.StatusOK, healthOK)
 			case "/api/clap/search":
-				writeFixture(t, w, http.StatusOK, "clap_search_ok.json")
+				writeJSON(t, w, http.StatusOK, searchOK)
 			default:
-				t.Fatalf("unexpected path %q", r.URL.Path)
+				t.Errorf("unexpected path %q", r.URL.Path)
+				http.Error(w, "unexpected path", http.StatusNotFound)
 			}
 		}))
 		defer srv.Close()
@@ -241,7 +275,7 @@ func TestClient_AuthHeader(t *testing.T) {
 		var authPresent bool
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, authPresent = r.Header["Authorization"]
-			writeFixture(t, w, http.StatusOK, "clap_search_ok.json")
+			writeJSON(t, w, http.StatusOK, searchOK)
 		}))
 		defer srv.Close()
 
@@ -289,9 +323,54 @@ func TestClient_AuthHeader(t *testing.T) {
 			t.Errorf("expected wrapped sentinel error to remain discoverable via errors.Is")
 		}
 	})
+
+	t.Run("non-200 APIError redacts apiToken from error fields", func(t *testing.T) {
+		const authValue = "must-not-leak-value"
+		errPayload, err := json.Marshal(map[string]any{
+			"error_code":    1005,
+			"error_class":   "Auth failed for " + authValue,
+			"error_message": "Invalid Bearer " + authValue,
+			"error":         "rejected " + authValue,
+		})
+		if err != nil {
+			t.Fatalf("marshal error payload: %v", err)
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(t, w, http.StatusUnauthorized, errPayload)
+		}))
+		defer srv.Close()
+
+		client, err := audiomuse.NewClient(srv.URL, authValue, srv.Client())
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+
+		_, err = client.SearchByText(context.Background(), "ambient piano", 5)
+		var apiErr *audiomuse.APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *audiomuse.APIError, got %T (%v)", err, err)
+		}
+		if apiErr.StatusCode != http.StatusUnauthorized {
+			t.Errorf("StatusCode = %d, want 401", apiErr.StatusCode)
+		}
+		if apiErr.Code != 1005 {
+			t.Errorf("Code = %d, want 1005", apiErr.Code)
+		}
+		for _, got := range []string{apiErr.Class, apiErr.Message, apiErr.Detail, err.Error()} {
+			if strings.Contains(got, authValue) {
+				t.Errorf("APIError leaked authValue in %q", got)
+			}
+			if !strings.Contains(got, "REDACTED") {
+				t.Errorf("expected REDACTED in %q", got)
+			}
+		}
+	})
 }
 
 func TestClient_Health(t *testing.T) {
+	healthOK := loadFixture(t, "health_ok.json")
+
 	t.Run("success", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {
@@ -303,7 +382,7 @@ func TestClient_Health(t *testing.T) {
 			if got := r.Header.Get("Accept"); got != "application/json" {
 				t.Errorf("expected Accept application/json, got %q", got)
 			}
-			writeFixture(t, w, http.StatusOK, "health_ok.json")
+			writeJSON(t, w, http.StatusOK, healthOK)
 		}))
 		defer srv.Close()
 
@@ -370,6 +449,9 @@ func TestClient_Health(t *testing.T) {
 }
 
 func TestClient_SearchByText(t *testing.T) {
+	searchOK := loadFixture(t, "clap_search_ok.json")
+	searchEmpty := loadFixture(t, "clap_search_empty.json")
+
 	t.Run("happy path request contract and decoded tracks", func(t *testing.T) {
 		var (
 			gotContentType string
@@ -387,12 +469,16 @@ func TestClient_SearchByText(t *testing.T) {
 			gotAccept = r.Header.Get("Accept")
 			bodyBytes, err := io.ReadAll(r.Body)
 			if err != nil {
-				t.Fatalf("read request body: %v", err)
+				t.Errorf("read request body: %v", err)
+				http.Error(w, "read request body failed", http.StatusInternalServerError)
+				return
 			}
 			if err := json.Unmarshal(bodyBytes, &gotBody); err != nil {
-				t.Fatalf("decode request body: %v", err)
+				t.Errorf("decode request body: %v", err)
+				http.Error(w, "invalid JSON request body", http.StatusBadRequest)
+				return
 			}
-			writeFixture(t, w, http.StatusOK, "clap_search_ok.json")
+			writeJSON(t, w, http.StatusOK, searchOK)
 		}))
 		defer srv.Close()
 
@@ -435,7 +521,7 @@ func TestClient_SearchByText(t *testing.T) {
 
 	t.Run("empty results array returns non-nil empty slice", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeFixture(t, w, http.StatusOK, "clap_search_empty.json")
+			writeJSON(t, w, http.StatusOK, searchEmpty)
 		}))
 		defer srv.Close()
 
@@ -492,9 +578,103 @@ func TestClient_SearchByText(t *testing.T) {
 		}
 	})
 
+	t.Run("item_id UTF-8 and surrogate validation", func(t *testing.T) {
+		t.Run("rejects malformed surrogates and invalid UTF-8 bytes", func(t *testing.T) {
+			tests := []struct {
+				name    string
+				payload []byte
+			}{
+				{
+					name:    "lone high surrogate escape",
+					payload: []byte(`{"query":"x","count":1,"results":[{"item_id":"\uD800","title":"T","author":"A","similarity":0.5}]}`),
+				},
+				{
+					name:    "lone low surrogate escape",
+					payload: []byte(`{"query":"x","count":1,"results":[{"item_id":"\uDC00","title":"T","author":"A","similarity":0.5}]}`),
+				},
+				{
+					name:    "high surrogate paired with non-low code unit",
+					payload: []byte(`{"query":"x","count":1,"results":[{"item_id":"\uD800\u0041","title":"T","author":"A","similarity":0.5}]}`),
+				},
+				{
+					name:    "raw invalid UTF-8 byte",
+					payload: []byte("{\"query\":\"x\",\"count\":1,\"results\":[{\"item_id\":\"bad\xffid\",\"title\":\"T\",\"author\":\"A\",\"similarity\":0.5}]}"),
+				},
+			}
+
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						writeJSON(t, w, http.StatusOK, tt.payload)
+					}))
+					defer srv.Close()
+
+					client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+					if err != nil {
+						t.Fatalf("NewClient failed: %v", err)
+					}
+					if _, err := client.SearchByText(context.Background(), "ambient piano", 10); err == nil {
+						t.Fatalf("expected error for %s, got nil", tt.name)
+					}
+				})
+			}
+		})
+
+		t.Run("accepts valid surrogate pairs, escaped backslashes, and literal U+FFFD", func(t *testing.T) {
+			tests := []struct {
+				name       string
+				payload    []byte
+				wantItemID string
+			}{
+				{
+					name:       "valid surrogate pair",
+					payload:    []byte(`{"query":"x","count":1,"results":[{"item_id":"\uD83D\uDE00","title":"T","author":"A","similarity":0.5}]}`),
+					wantItemID: "😀",
+				},
+				{
+					name:       "escaped backslash before uD800",
+					payload:    []byte(`{"query":"x","count":1,"results":[{"item_id":"\\uD800","title":"T","author":"A","similarity":0.5}]}`),
+					wantItemID: `\uD800`,
+				},
+				{
+					name:       "escaped U+FFFD",
+					payload:    []byte(`{"query":"x","count":1,"results":[{"item_id":"\uFFFD","title":"T","author":"A","similarity":0.5}]}`),
+					wantItemID: "\ufffd",
+				},
+				{
+					name:       "literal UTF-8 U+FFFD",
+					payload:    []byte("{\"query\":\"x\",\"count\":1,\"results\":[{\"item_id\":\"id-\ufffd\",\"title\":\"T\",\"author\":\"A\",\"similarity\":0.5}]}"),
+					wantItemID: "id-\ufffd",
+				},
+			}
+
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						writeJSON(t, w, http.StatusOK, tt.payload)
+					}))
+					defer srv.Close()
+
+					client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+					if err != nil {
+						t.Fatalf("NewClient failed: %v", err)
+					}
+					tracks, err := client.SearchByText(context.Background(), "ambient piano", 10)
+					if err != nil {
+						t.Fatalf("SearchByText failed for %s: %v", tt.name, err)
+					}
+					if len(tracks) != 1 || tracks[0].ItemID != tt.wantItemID {
+						t.Errorf("tracks = %+v, want single ItemID %q", tracks, tt.wantItemID)
+					}
+				})
+			}
+		})
+	})
+
 	t.Run("input validation fails before HTTP request", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-			t.Fatal("unexpected HTTP request on invalid SearchByText input")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("unexpected HTTP request on invalid SearchByText input")
+			w.WriteHeader(http.StatusInternalServerError)
 		}))
 		defer srv.Close()
 
@@ -563,8 +743,9 @@ func TestClient_SearchByText(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
+				payload := loadFixture(t, tt.fixture)
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					writeFixture(t, w, tt.statusCode, tt.fixture)
+					writeJSON(t, w, tt.statusCode, payload)
 				}))
 				defer srv.Close()
 
@@ -641,28 +822,62 @@ func TestClient_SearchByText(t *testing.T) {
 	})
 
 	t.Run("oversized response body rejected", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			oversized := make([]byte, (10<<20)+1)
-			for i := range oversized {
-				oversized[i] = ' '
+		const maxBytes = 10 << 20
+		base := []byte(`{"query":"x","count":0,"results":[]}`)
+		makePaddedJSON := func(total int) []byte {
+			buf := make([]byte, total)
+			copy(buf, base)
+			for i := len(base); i < total; i++ {
+				buf[i] = ' '
 			}
-			_, _ = w.Write(oversized)
-		}))
-		defer srv.Close()
+			return buf
+		}
 
-		client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
-		if err != nil {
-			t.Fatalf("NewClient failed: %v", err)
-		}
-		if _, err := client.SearchByText(context.Background(), "ambient piano", 10); err == nil {
-			t.Fatal("expected error for oversized response body")
-		}
+		t.Run("exactly 10 MiB succeeds", func(t *testing.T) {
+			exact := makePaddedJSON(maxBytes)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, http.StatusOK, exact)
+			}))
+			defer srv.Close()
+
+			client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+			tracks, err := client.SearchByText(context.Background(), "ambient piano", 10)
+			if err != nil {
+				t.Fatalf("expected 10 MiB response to succeed, got %v", err)
+			}
+			if len(tracks) != 0 {
+				t.Errorf("expected 0 tracks, got %d", len(tracks))
+			}
+		})
+
+		t.Run("10 MiB plus 1 byte rejected", func(t *testing.T) {
+			oversized := makePaddedJSON(maxBytes + 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, http.StatusOK, oversized)
+			}))
+			defer srv.Close()
+
+			client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+			_, err = client.SearchByText(context.Background(), "ambient piano", 10)
+			if err == nil {
+				t.Fatal("expected error for oversized response body")
+			}
+			if !strings.Contains(err.Error(), "exceeds") {
+				t.Errorf("expected size-limit error containing %q, got %v", "exceeds", err)
+			}
+		})
 	})
 
 	t.Run("context cancellation and deadline exceeded", func(t *testing.T) {
 		t.Run("canceled context", func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				writeFixture(t, w, http.StatusOK, "clap_search_ok.json")
+				writeJSON(t, w, http.StatusOK, searchOK)
 			}))
 			defer srv.Close()
 
@@ -694,7 +909,9 @@ func TestClient_SearchByText(t *testing.T) {
 				srv.Close()
 			}()
 
-			client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+			httpClient := srv.Client()
+			httpClient.Timeout = 2 * time.Second
+			client, err := audiomuse.NewClient(srv.URL, "", httpClient)
 			if err != nil {
 				t.Fatalf("NewClient failed: %v", err)
 			}
@@ -706,11 +923,20 @@ func TestClient_SearchByText(t *testing.T) {
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 			}
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Fatalf("expected ctx.Err() == context.DeadlineExceeded, got %v", ctx.Err())
+			}
+			if strings.Contains(err.Error(), "Client.Timeout") {
+				t.Errorf("expected request deadline expiry rather than client timeout, got %v", err)
+			}
 		})
 	})
 }
 
 func TestClient_Redirects(t *testing.T) {
+	healthOK := loadFixture(t, "health_ok.json")
+	searchOK := loadFixture(t, "clap_search_ok.json")
+
 	t.Run("same-origin non-login redirect permitted", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -718,9 +944,10 @@ func TestClient_Redirects(t *testing.T) {
 				w.Header().Set("Location", "/v2/api/health")
 				w.WriteHeader(http.StatusFound)
 			case "/v2/api/health":
-				writeFixture(t, w, http.StatusOK, "health_ok.json")
+				writeJSON(t, w, http.StatusOK, healthOK)
 			default:
-				t.Fatalf("unexpected path %q", r.URL.Path)
+				t.Errorf("unexpected path %q", r.URL.Path)
+				http.Error(w, "unexpected path", http.StatusNotFound)
 			}
 		}))
 		defer srv.Close()
@@ -772,7 +999,7 @@ func TestClient_Redirects(t *testing.T) {
 		var foreignHits atomic.Int32
 		foreignSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			foreignHits.Add(1)
-			writeFixture(t, w, http.StatusOK, "clap_search_ok.json")
+			writeJSON(t, w, http.StatusOK, searchOK)
 		}))
 		defer foreignSrv.Close()
 

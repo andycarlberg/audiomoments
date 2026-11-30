@@ -35,22 +35,30 @@ func TestFulfillSeedStations_HappyPathAndCustomLimit(t *testing.T) {
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/api/clap/search" {
-				t.Fatalf("unexpected path %q", r.URL.Path)
+				t.Errorf("unexpected path %q", r.URL.Path)
+				http.Error(w, "unexpected path", http.StatusNotFound)
+				return
 			}
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
-				t.Fatalf("read request body: %v", err)
+				t.Errorf("read request body: %v", err)
+				http.Error(w, "read request body failed", http.StatusInternalServerError)
+				return
 			}
 			var req struct {
 				Query string `json:"query"`
 				Limit int    `json:"limit"`
 			}
 			if err := json.Unmarshal(body, &req); err != nil {
-				t.Fatalf("decode request JSON: %v", err)
+				t.Errorf("decode request JSON: %v", err)
+				http.Error(w, "invalid JSON", http.StatusBadRequest)
+				return
 			}
 			stationID, ok := promptToID[req.Query]
 			if !ok {
-				t.Fatalf("unexpected prompt %q", req.Query)
+				t.Errorf("unexpected prompt %q", req.Query)
+				http.Error(w, "unexpected prompt", http.StatusBadRequest)
+				return
 			}
 
 			mu.Lock()
@@ -73,7 +81,7 @@ func TestFulfillSeedStations_HappyPathAndCustomLimit(t *testing.T) {
 				"count":   len(results),
 				"results": results,
 			}); err != nil {
-				t.Fatalf("encode response: %v", err)
+				t.Errorf("encode response: %v", err)
 			}
 		}))
 		defer srv.Close()
@@ -160,7 +168,9 @@ func TestFulfillSeedStations_DeduplicatesTrackIDsPreservingOrder(t *testing.T) {
 			Query string `json:"query"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode request: %v", err)
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
 		}
 
 		ids := []string{"t1", "t2", "t1", "t3", "t4", "t2", "t5"}
@@ -175,7 +185,7 @@ func TestFulfillSeedStations_DeduplicatesTrackIDsPreservingOrder(t *testing.T) {
 			"count":   len(results),
 			"results": results,
 		}); err != nil {
-			t.Fatalf("encode response: %v", err)
+			t.Errorf("encode response: %v", err)
 		}
 	}))
 	defer srv.Close()
@@ -216,7 +226,9 @@ func TestFulfillSeedStations_IdempotentRepeatExecution(t *testing.T) {
 			Query string `json:"query"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decode request: %v", err)
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
 		}
 		prefix := fmt.Sprintf("run%d", runNumber.Load())
 		results := make([]audiomuse.Track, 5)
@@ -234,7 +246,7 @@ func TestFulfillSeedStations_IdempotentRepeatExecution(t *testing.T) {
 			"count":   len(results),
 			"results": results,
 		}); err != nil {
-			t.Fatalf("encode response: %v", err)
+			t.Errorf("encode response: %v", err)
 		}
 	}))
 	defer srv.Close()
@@ -286,7 +298,9 @@ func TestFulfillSeedStations_AtomicFailureLeavesNoFiles(t *testing.T) {
 				Query string `json:"query"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Fatalf("decode request: %v", err)
+				t.Errorf("decode request: %v", err)
+				http.Error(w, "invalid JSON", http.StatusBadRequest)
+				return
 			}
 			count := 5
 			if n == 4 {
@@ -365,10 +379,11 @@ func TestFulfillSeedStations_AtomicFailureLeavesNoFiles(t *testing.T) {
 	})
 
 	t.Run("mid-batch APIError writes zero files", func(t *testing.T) {
+		indexEmptyPayload := loadFixture(t, "error_index_empty.json")
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if calls.Add(1) == 3 {
-				writeFixture(t, w, http.StatusServiceUnavailable, "error_index_empty.json")
+				writeJSON(t, w, http.StatusServiceUnavailable, indexEmptyPayload)
 				return
 			}
 			results := make([]audiomuse.Track, 5)
@@ -438,9 +453,190 @@ func TestFulfillSeedStations_AtomicFailureLeavesNoFiles(t *testing.T) {
 	})
 }
 
+func TestFulfillSeedStations_CommitFailurePreservesExistingBank(t *testing.T) {
+	var runNumber atomic.Int32
+	runNumber.Store(1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+		prefix := fmt.Sprintf("run%d", runNumber.Load())
+		results := make([]audiomuse.Track, 5)
+		for i := range results {
+			results[i] = audiomuse.Track{
+				ItemID:     fmt.Sprintf("%s-tr-%d", prefix, i+1),
+				Title:      "Track",
+				Author:     "Artist",
+				Similarity: 0.75,
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"query":   req.Query,
+			"count":   len(results),
+			"results": results,
+		}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	bankDir := t.TempDir()
+	if _, err := audiomuse.FulfillSeedStations(context.Background(), client, bankDir, 10); err != nil {
+		t.Fatalf("initial FulfillSeedStations failed: %v", err)
+	}
+
+	seeds := station.SeedStations()
+	firstPath := filepath.Join(bankDir, seeds[0].ID+".json")
+	//nolint:gosec // G302: test intentionally sets 0640 to prove rollback preserves group-read mode instead of CreateTemp's 0600.
+	if err := os.Chmod(firstPath, 0o640); err != nil {
+		t.Fatalf("chmod %q: %v", firstPath, err)
+	}
+	blockedPath := filepath.Join(bankDir, seeds[1].ID+".json")
+	if err := os.Remove(blockedPath); err != nil {
+		t.Fatalf("remove %q: %v", blockedPath, err)
+	}
+	// Replacing target #2 with a directory forces commit #2 to fail after #1 is already replaced.
+	if err := os.Mkdir(blockedPath, 0o750); err != nil {
+		t.Fatalf("mkdir %q: %v", blockedPath, err)
+	}
+
+	runNumber.Store(2)
+	if _, err := audiomuse.FulfillSeedStations(context.Background(), client, bankDir, 10); err == nil {
+		t.Fatal("expected FulfillSeedStations commit failure when destination is a directory")
+	}
+
+	firstInfo, err := os.Lstat(firstPath)
+	if err != nil {
+		t.Fatalf("Lstat(%q) after rollback failed: %v", firstPath, err)
+	}
+	if firstInfo.Mode().Perm() != 0o640 {
+		t.Errorf("station #1 permissions after rollback = %o, want 0640", firstInfo.Mode().Perm())
+	}
+
+	wantTrackIDs := []string{"run1-tr-1", "run1-tr-2", "run1-tr-3", "run1-tr-4", "run1-tr-5"}
+	for i, tmpl := range seeds {
+		if i == 1 {
+			continue
+		}
+		st, err := station.LoadFile(filepath.Join(bankDir, tmpl.ID+".json"))
+		if err != nil {
+			t.Fatalf("LoadFile(%s) after rollback failed: %v", tmpl.ID, err)
+		}
+		if !reflect.DeepEqual(st.TrackIDs, wantTrackIDs) {
+			t.Errorf("station %q TrackIDs = %v, want preserved %v", st.ID, st.TrackIDs, wantTrackIDs)
+		}
+	}
+
+	entries, err := os.ReadDir(bankDir)
+	if err != nil {
+		t.Fatalf("ReadDir failed: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") || strings.HasPrefix(entry.Name(), ".fulfill-") {
+			t.Errorf("leftover staging/temp entry in bankDir: %s", entry.Name())
+		}
+	}
+}
+
+func TestFulfillSeedStations_RejectsNonRegularDestination(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+		results := make([]audiomuse.Track, 5)
+		for i := range results {
+			results[i] = audiomuse.Track{ItemID: fmt.Sprintf("tr-%d", i+1), Title: "Track", Author: "Artist", Similarity: 0.8}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"query":   req.Query,
+			"count":   len(results),
+			"results": results,
+		}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	rootDir := t.TempDir()
+	targetPath := filepath.Join(rootDir, "target.json")
+	const targetContent = `{"keep":"original"}`
+	if err := os.WriteFile(targetPath, []byte(targetContent), 0o600); err != nil {
+		t.Fatalf("write target file: %v", err)
+	}
+
+	bankDir := filepath.Join(rootDir, "bank")
+	if err := os.MkdirAll(bankDir, 0o750); err != nil {
+		t.Fatalf("mkdir bankDir: %v", err)
+	}
+
+	seeds := station.SeedStations()
+	symlinkPath := filepath.Join(bankDir, seeds[0].ID+".json")
+	if err := os.Symlink(targetPath, symlinkPath); err != nil {
+		t.Fatalf("symlink %q -> %q: %v", symlinkPath, targetPath, err)
+	}
+
+	_, err = audiomuse.FulfillSeedStations(context.Background(), client, bankDir, 10)
+	if err == nil {
+		t.Fatal("expected error for symlink destination, got nil")
+	}
+	if !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("expected error mentioning %q, got %v", "not a regular file", err)
+	}
+
+	info, err := os.Lstat(symlinkPath)
+	if err != nil {
+		t.Fatalf("Lstat(%q) failed: %v", symlinkPath, err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("expected %q to remain a symlink, got mode %v", symlinkPath, info.Mode())
+	}
+
+	gotTarget, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatalf("read target file: %v", err)
+	}
+	if string(gotTarget) != targetContent {
+		t.Errorf("target content = %q, want %q", string(gotTarget), targetContent)
+	}
+
+	entries, err := os.ReadDir(bankDir)
+	if err != nil {
+		t.Fatalf("ReadDir failed: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") || strings.HasPrefix(entry.Name(), ".fulfill-") {
+			t.Errorf("leftover staging/temp entry in bankDir: %s", entry.Name())
+		}
+	}
+}
+
 func TestFulfillSeedStations_ArgumentValidation(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		t.Fatal("unexpected HTTP request on invalid FulfillSeedStations arguments")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("unexpected HTTP request on invalid FulfillSeedStations arguments")
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
