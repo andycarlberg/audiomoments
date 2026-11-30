@@ -11,8 +11,9 @@ Project context and guardrails for AI coding and review agents working on AudioM
 
 ## Package Layout & Data Boundaries
 
+- `internal/audiomuse`: Stdlib-only AudioMuse-AI REST client ([ADR-0004](docs/decisions/0004-audiomuse-clap-search.md)) targeting `GET /api/health` and `POST /api/clap/search`, with optional Bearer token authentication and atomic seed station fulfillment (`FulfillSeedStations`) into `STATION_BANK_PATH`.
 - `internal/clock`: Pure temporal domain logic (`Daypart`, `DayType`, `Moment`, `Evaluate`).
-- `internal/config`: Environment configuration loader and validator (`SUBSONIC_URL`, `SUBSONIC_USER`, `SUBSONIC_PASSWORD`, `STATION_BANK_PATH`, `TIMEZONE`).
+- `internal/config`: Environment configuration loader and validator (`SUBSONIC_URL`, `SUBSONIC_USER`, `SUBSONIC_PASSWORD`, `AUDIOMUSE_URL`, `AUDIOMUSE_API_TOKEN`, `STATION_BANK_PATH`, `TIMEZONE`).
 - `internal/station`: Station bank schema, validation, strict JSON decoding (`DisallowUnknownFields` + trailing-token check), `SeedStations()` prompt templates, and atomic persistence (`SaveFile`, `LoadFile`, `LoadBank`).
 - `internal/subsonic`: Stdlib-only OpenSubsonic/Subsonic REST client ([ADR-0003](docs/decisions/0003-stdlib-subsonic-client.md)) supporting per-request MD5 salt+token authentication, `ping`, `getPlaylists`, `createPlaylist`, and `updatePlaylist`.
 - `docs/decisions/`: Architecture Decision Records (ADRs).

@@ -1,0 +1,7 @@
+{
+  "error_code": 1003,
+  "error_class": "Invalid Request",
+  "error_message": "The request is invalid. CLAP text search is disabled. Set CLAP_ENABLED=true in config.",
+  "error": "CLAP text search is disabled. Set CLAP_ENABLED=true in config.",
+  "results": []
+}

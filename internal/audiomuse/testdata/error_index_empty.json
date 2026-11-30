@@ -1,0 +1,7 @@
+{
+  "error_code": 3002,
+  "error_class": "Index Error",
+  "error_message": "The search index is empty. CLAP cache not loaded. Please run song analysis first.",
+  "error": "CLAP cache not loaded. Please run song analysis first.",
+  "results": []
+}
