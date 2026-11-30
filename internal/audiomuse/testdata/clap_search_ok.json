@@ -1,0 +1,42 @@
+{
+  "query": "Upbeat morning indie rock",
+  "count": 6,
+  "results": [
+    {
+      "item_id": "nav-track-001",
+      "title": "Morning Drive",
+      "author": "The Synths",
+      "similarity": 0.7842
+    },
+    {
+      "item_id": "nav-track-002",
+      "title": "Sunlit Avenue",
+      "author": "Neon Static",
+      "similarity": 0.7511
+    },
+    {
+      "item_id": "nav-track-003",
+      "title": "Commuter Pulse",
+      "author": "Glass Harbor",
+      "similarity": 0.7294
+    },
+    {
+      "item_id": "nav-track-004",
+      "title": "Coffeehouse Kick",
+      "author": "Velvet Arcade",
+      "similarity": 0.7102
+    },
+    {
+      "item_id": "nav-track-005",
+      "title": "Bright Horizon",
+      "author": "Paper Satellite",
+      "similarity": 0.6988
+    },
+    {
+      "item_id": "nav-track-006",
+      "title": "First Light Run",
+      "author": "Daybreak Club",
+      "similarity": 0.6845
+    }
+  ]
+}

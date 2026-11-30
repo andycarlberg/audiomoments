@@ -15,6 +15,8 @@ AudioMoments is configured via environment variables:
 | `SUBSONIC_URL` | Base URL of your Subsonic server (e.g. `http://localhost:4533`). | — | **Yes** |
 | `SUBSONIC_USER` | Subsonic username. | — | **Yes** |
 | `SUBSONIC_PASSWORD` | Subsonic user password. | — | **Yes** |
+| `AUDIOMUSE_URL` | Base URL of your AudioMuse-AI server (e.g. `http://localhost:8000`). Required for seed station fulfillment; its default configured media server must index the same OpenSubsonic library as `SUBSONIC_URL` so resolved track IDs play on dispatch. | — | No |
+| `AUDIOMUSE_API_TOKEN` | Bearer API token for AudioMuse-AI when authentication is enabled (AudioMuse default). | — | No |
 | `STATION_BANK_PATH` | Path to directory containing station JSON definitions. | `./stations` | No |
 | `TIMEZONE` | IANA timezone name (e.g. `America/Chicago`, `Europe/London`). | System Local | No |
 
@@ -61,3 +63,4 @@ make verify
 - [ADR-0001: Server-Configured Timezone Locality](docs/decisions/0001-server-configured-timezone-locality.md)
 - [ADR-0002: Standalone Subsonic Sidecar in Go](docs/decisions/0002-standalone-go-sidecar.md)
 - [ADR-0003: Stdlib-Only OpenSubsonic REST Client](docs/decisions/0003-stdlib-subsonic-client.md)
+- [ADR-0004: AudioMuse CLAP Text Search for Seed Station Fulfillment](docs/decisions/0004-audiomuse-clap-search.md)

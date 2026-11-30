@@ -1,0 +1,6 @@
+{
+  "error_code": 3003,
+  "error_class": "Search Error",
+  "error_message": "The search could not be completed. An internal server error occurred during DCLAP search.",
+  "error": "An internal server error occurred during DCLAP search."
+}

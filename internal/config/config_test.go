@@ -14,6 +14,8 @@ func clearEnv(t *testing.T) {
 		"SUBSONIC_URL",
 		"SUBSONIC_USER",
 		"SUBSONIC_PASSWORD",
+		"AUDIOMUSE_URL",
+		"AUDIOMUSE_API_TOKEN",
 		"STATION_BANK_PATH",
 		"TIMEZONE",
 	}
@@ -27,6 +29,8 @@ func TestLoad_FromEnv_Valid(t *testing.T) {
 	t.Setenv("SUBSONIC_URL", "  http://localhost:4533/  ")
 	t.Setenv("SUBSONIC_USER", "  admin  ")
 	t.Setenv("SUBSONIC_PASSWORD", "secret123")
+	t.Setenv("AUDIOMUSE_URL", "  http://localhost:8000/  ")
+	t.Setenv("AUDIOMUSE_API_TOKEN", "  test-api-token  ")
 	t.Setenv("STATION_BANK_PATH", "  /custom/stations  ")
 	t.Setenv("TIMEZONE", "  America/Chicago  ")
 
@@ -44,6 +48,12 @@ func TestLoad_FromEnv_Valid(t *testing.T) {
 	if cfg.SubsonicPassword != "secret123" {
 		t.Errorf("expected SubsonicPassword 'secret123', got %q", cfg.SubsonicPassword)
 	}
+	if cfg.AudioMuseURL != "http://localhost:8000" {
+		t.Errorf("expected AudioMuseURL 'http://localhost:8000', got %q", cfg.AudioMuseURL)
+	}
+	if cfg.AudioMuseAPIToken != "test-api-token" {
+		t.Errorf("expected AudioMuseAPIToken 'test-api-token', got %q", cfg.AudioMuseAPIToken)
+	}
 	if cfg.StationBankPath != "/custom/stations" {
 		t.Errorf("expected StationBankPath '/custom/stations', got %q", cfg.StationBankPath)
 	}
@@ -57,19 +67,25 @@ func TestLoad_FromEnv_Valid(t *testing.T) {
 
 func TestLoad_Defaults(t *testing.T) {
 	tests := []struct {
-		name            string
-		stationBankPath string
-		timezone        string
+		name              string
+		audioMuseURL      string
+		audioMuseAPIToken string
+		stationBankPath   string
+		timezone          string
 	}{
 		{
-			name:            "unset optional fields",
-			stationBankPath: "",
-			timezone:        "",
+			name:              "unset optional fields",
+			audioMuseURL:      "",
+			audioMuseAPIToken: "",
+			stationBankPath:   "",
+			timezone:          "",
 		},
 		{
-			name:            "whitespace optional fields",
-			stationBankPath: "   ",
-			timezone:        "   ",
+			name:              "whitespace optional fields",
+			audioMuseURL:      "   ",
+			audioMuseAPIToken: "   ",
+			stationBankPath:   "   ",
+			timezone:          "   ",
 		},
 	}
 
@@ -79,6 +95,8 @@ func TestLoad_Defaults(t *testing.T) {
 			t.Setenv("SUBSONIC_URL", "https://music.example.com")
 			t.Setenv("SUBSONIC_USER", "user")
 			t.Setenv("SUBSONIC_PASSWORD", "pass")
+			t.Setenv("AUDIOMUSE_URL", tt.audioMuseURL)
+			t.Setenv("AUDIOMUSE_API_TOKEN", tt.audioMuseAPIToken)
 			t.Setenv("STATION_BANK_PATH", tt.stationBankPath)
 			t.Setenv("TIMEZONE", tt.timezone)
 
@@ -87,6 +105,12 @@ func TestLoad_Defaults(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
+			if cfg.AudioMuseURL != "" {
+				t.Errorf("expected empty default AudioMuseURL, got %q", cfg.AudioMuseURL)
+			}
+			if cfg.AudioMuseAPIToken != "" {
+				t.Errorf("expected empty default AudioMuseAPIToken, got %q", cfg.AudioMuseAPIToken)
+			}
 			if cfg.StationBankPath != "./stations" {
 				t.Errorf("expected default StationBankPath './stations', got %q", cfg.StationBankPath)
 			}
@@ -185,6 +209,86 @@ func TestLoad_ValidationErrors(t *testing.T) {
 			},
 			wantErr: "invalid TIMEZONE",
 		},
+		{
+			name: "AUDIOMUSE_URL missing scheme",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+				"AUDIOMUSE_URL":     "localhost:8000",
+			},
+			wantErr: "invalid AUDIOMUSE_URL",
+		},
+		{
+			name: "AUDIOMUSE_URL unsupported scheme",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+				"AUDIOMUSE_URL":     "ftp://localhost:8000",
+			},
+			wantErr: "invalid AUDIOMUSE_URL",
+		},
+		{
+			name: "AUDIOMUSE_URL missing host",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+				"AUDIOMUSE_URL":     "http://",
+			},
+			wantErr: "invalid AUDIOMUSE_URL",
+		},
+		{
+			name: "AUDIOMUSE_URL with query string",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+				"AUDIOMUSE_URL":     "http://localhost:8000?foo=bar",
+			},
+			wantErr: "invalid AUDIOMUSE_URL",
+		},
+		{
+			name: "AUDIOMUSE_URL with empty query",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+				"AUDIOMUSE_URL":     "http://localhost:8000?",
+			},
+			wantErr: "invalid AUDIOMUSE_URL",
+		},
+		{
+			name: "AUDIOMUSE_URL with fragment",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+				"AUDIOMUSE_URL":     "http://localhost:8000#frag",
+			},
+			wantErr: "invalid AUDIOMUSE_URL",
+		},
+		{
+			name: "AUDIOMUSE_API_TOKEN with newline",
+			env: map[string]string{
+				"SUBSONIC_URL":        "http://localhost:4533",
+				"SUBSONIC_USER":       "admin",
+				"SUBSONIC_PASSWORD":   "pass",
+				"AUDIOMUSE_API_TOKEN": "bad\ntoken-secret",
+			},
+			wantErr: "invalid AUDIOMUSE_API_TOKEN",
+		},
+		{
+			name: "AUDIOMUSE_API_TOKEN with carriage return",
+			env: map[string]string{
+				"SUBSONIC_URL":        "http://localhost:4533",
+				"SUBSONIC_USER":       "admin",
+				"SUBSONIC_PASSWORD":   "pass",
+				"AUDIOMUSE_API_TOKEN": "bad\rtoken-secret",
+			},
+			wantErr: "invalid AUDIOMUSE_API_TOKEN",
+		},
 	}
 
 	for _, tt := range tests {
@@ -200,6 +304,9 @@ func TestLoad_ValidationErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("expected error containing %q, got %q", tt.wantErr, err.Error())
+			}
+			if strings.Contains(err.Error(), "token-secret") {
+				t.Errorf("error leaked AUDIOMUSE_API_TOKEN value: %q", err.Error())
 			}
 		})
 	}

@@ -14,12 +14,22 @@ const DefaultStationBankPath = "./stations"
 
 // Config encapsulates the runtime settings for AudioMoments.
 type Config struct {
-	SubsonicURL      string
-	SubsonicUser     string
-	SubsonicPassword string
-	StationBankPath  string
-	Timezone         string
-	Location         *time.Location
+	SubsonicURL       string
+	SubsonicUser      string
+	SubsonicPassword  string
+	AudioMuseURL      string
+	AudioMuseAPIToken string
+	StationBankPath   string
+	Timezone          string
+	Location          *time.Location
+}
+
+func parseHTTPBaseURL(envName, raw string) (*url.URL, string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, "", fmt.Errorf("invalid %s %q: must be a valid http or https URL", envName, raw)
+	}
+	return parsed, strings.TrimRight(raw, "/"), nil
 }
 
 // Load populates configuration from the process environment, validating required fields
@@ -29,11 +39,10 @@ func Load() (*Config, error) {
 	if rawURL == "" {
 		return nil, fmt.Errorf("SUBSONIC_URL is required")
 	}
-	parsedURL, err := url.Parse(rawURL)
-	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return nil, fmt.Errorf("invalid SUBSONIC_URL %q: must be a valid http or https URL", rawURL)
+	_, subsonicURL, err := parseHTTPBaseURL("SUBSONIC_URL", rawURL)
+	if err != nil {
+		return nil, err
 	}
-	subsonicURL := strings.TrimRight(rawURL, "/")
 
 	subsonicUser := strings.TrimSpace(os.Getenv("SUBSONIC_USER"))
 	if subsonicUser == "" {
@@ -43,6 +52,24 @@ func Load() (*Config, error) {
 	subsonicPassword := os.Getenv("SUBSONIC_PASSWORD")
 	if subsonicPassword == "" {
 		return nil, fmt.Errorf("SUBSONIC_PASSWORD is required")
+	}
+
+	rawAudioMuseURL := strings.TrimSpace(os.Getenv("AUDIOMUSE_URL"))
+	audioMuseURL := ""
+	if rawAudioMuseURL != "" {
+		parsedAudioMuseURL, trimmed, err := parseHTTPBaseURL("AUDIOMUSE_URL", rawAudioMuseURL)
+		if err != nil {
+			return nil, err
+		}
+		if parsedAudioMuseURL.RawQuery != "" || parsedAudioMuseURL.ForceQuery || parsedAudioMuseURL.Fragment != "" {
+			return nil, fmt.Errorf("invalid AUDIOMUSE_URL %q: query strings and fragments are not allowed", rawAudioMuseURL)
+		}
+		audioMuseURL = trimmed
+	}
+
+	audioMuseAPIToken := strings.TrimSpace(os.Getenv("AUDIOMUSE_API_TOKEN"))
+	if strings.ContainsAny(audioMuseAPIToken, "\r\n") {
+		return nil, fmt.Errorf("invalid AUDIOMUSE_API_TOKEN: must not contain control characters")
 	}
 
 	stationBankPath := strings.TrimSpace(os.Getenv("STATION_BANK_PATH"))
@@ -64,11 +91,13 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		SubsonicURL:      subsonicURL,
-		SubsonicUser:     subsonicUser,
-		SubsonicPassword: subsonicPassword,
-		StationBankPath:  stationBankPath,
-		Timezone:         tzStr,
-		Location:         loc,
+		SubsonicURL:       subsonicURL,
+		SubsonicUser:      subsonicUser,
+		SubsonicPassword:  subsonicPassword,
+		AudioMuseURL:      audioMuseURL,
+		AudioMuseAPIToken: audioMuseAPIToken,
+		StationBankPath:   stationBankPath,
+		Timezone:          tzStr,
+		Location:          loc,
 	}, nil
 }

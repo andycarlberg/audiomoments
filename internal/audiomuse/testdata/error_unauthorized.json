@@ -1,0 +1,6 @@
+{
+  "error_code": 1005,
+  "error_class": "Authentication Required",
+  "error_message": "Authentication is required. Unauthorized",
+  "error": "Unauthorized"
+}
