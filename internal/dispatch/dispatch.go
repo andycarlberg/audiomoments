@@ -107,6 +107,7 @@ type Result struct {
 
 // Run evaluates the active moment, selects matching archetype stations from disk,
 // and idempotently creates or updates matching playlists in OpenSubsonic.
+// Callers must serialize concurrent invocations targeting the same OpenSubsonic user.
 func Run(ctx context.Context, params Params) (*Result, error) {
 	if params.SubsonicClient == nil {
 		return nil, errors.New("dispatch: subsonic client is required")

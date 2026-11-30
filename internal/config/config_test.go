@@ -175,6 +175,33 @@ func TestLoad_ValidationErrors(t *testing.T) {
 			wantErr: "invalid SUBSONIC_URL",
 		},
 		{
+			name: "SUBSONIC_URL with query string",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533?token=" + "url-secret",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+			},
+			wantErr: "invalid SUBSONIC_URL",
+		},
+		{
+			name: "SUBSONIC_URL with empty query",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533?",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+			},
+			wantErr: "invalid SUBSONIC_URL",
+		},
+		{
+			name: "SUBSONIC_URL with fragment",
+			env: map[string]string{
+				"SUBSONIC_URL":      "http://localhost:4533#" + "url-secret",
+				"SUBSONIC_USER":     "admin",
+				"SUBSONIC_PASSWORD": "pass",
+			},
+			wantErr: "invalid SUBSONIC_URL",
+		},
+		{
 			name: "missing User",
 			env: map[string]string{
 				"SUBSONIC_URL":      "http://localhost:4533",

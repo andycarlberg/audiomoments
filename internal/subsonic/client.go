@@ -99,10 +99,10 @@ func NewClient(baseURL, user, password string, httpClient *http.Client) (*Client
 
 	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return nil, fmt.Errorf("invalid subsonic base URL %q: must be a valid http or https URL", rawURL)
+		return nil, errors.New("invalid subsonic base URL: must be a valid http or https URL")
 	}
 	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return nil, fmt.Errorf("invalid subsonic base URL %q: query strings and fragments are not allowed", rawURL)
+		return nil, errors.New("invalid subsonic base URL: query strings and fragments are not allowed")
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 

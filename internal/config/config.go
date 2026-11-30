@@ -32,12 +32,15 @@ type SeedConfig struct {
 	StationBankPath   string
 }
 
-func parseHTTPBaseURL(envName, raw string) (*url.URL, string, error) {
+func parseHTTPBaseURL(envName, raw string) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return nil, "", fmt.Errorf("invalid %s: must be a valid http or https URL", envName)
+		return "", fmt.Errorf("invalid %s: must be a valid http or https URL", envName)
 	}
-	return parsed, strings.TrimRight(raw, "/"), nil
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", fmt.Errorf("invalid %s: query strings and fragments are not allowed", envName)
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 func loadAudioMuseSettings(requireURL bool) (string, string, error) {
@@ -48,12 +51,9 @@ func loadAudioMuseSettings(requireURL bool) (string, string, error) {
 			return "", "", errors.New("AUDIOMUSE_URL is required")
 		}
 	} else {
-		parsedAudioMuseURL, trimmed, err := parseHTTPBaseURL("AUDIOMUSE_URL", rawAudioMuseURL)
+		trimmed, err := parseHTTPBaseURL("AUDIOMUSE_URL", rawAudioMuseURL)
 		if err != nil {
 			return "", "", err
-		}
-		if parsedAudioMuseURL.RawQuery != "" || parsedAudioMuseURL.ForceQuery || parsedAudioMuseURL.Fragment != "" {
-			return "", "", errors.New("invalid AUDIOMUSE_URL: query strings and fragments are not allowed")
 		}
 		audioMuseURL = trimmed
 	}
@@ -81,7 +81,7 @@ func Load() (*Config, error) {
 	if rawURL == "" {
 		return nil, fmt.Errorf("SUBSONIC_URL is required")
 	}
-	_, subsonicURL, err := parseHTTPBaseURL("SUBSONIC_URL", rawURL)
+	subsonicURL, err := parseHTTPBaseURL("SUBSONIC_URL", rawURL)
 	if err != nil {
 		return nil, err
 	}

@@ -60,6 +60,7 @@ func TestNewClient_Validation(t *testing.T) {
 		password   string
 		httpClient *http.Client
 		wantErr    bool
+		wantErrSub string
 	}{
 		{
 			name:     "valid http url with trailing slash and nil httpClient",
@@ -81,74 +82,92 @@ func TestNewClient_Validation(t *testing.T) {
 			password: "   ",
 		},
 		{
-			name:     "empty url",
-			baseURL:  "",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "empty url",
+			baseURL:    "",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "subsonic base URL is required",
 		},
 		{
-			name:     "whitespace url",
-			baseURL:  "   ",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "whitespace url",
+			baseURL:    "   ",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "subsonic base URL is required",
 		},
 		{
-			name:     "missing scheme",
-			baseURL:  "localhost:4533",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "missing scheme",
+			baseURL:    "localhost:4533",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "must be a valid http or https URL",
 		},
 		{
-			name:     "unsupported scheme ftp",
-			baseURL:  "ftp://localhost:4533",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "unsupported scheme ftp with userinfo secret",
+			baseURL:    "ftp://user:" + "url-secret" + "@localhost:4533",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "must be a valid http or https URL",
 		},
 		{
-			name:     "missing host",
-			baseURL:  "http://",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "missing host",
+			baseURL:    "http://",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "must be a valid http or https URL",
 		},
 		{
-			name:     "url with query string rejected",
-			baseURL:  "http://localhost:4533?foo=bar",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "url with query string and userinfo secret rejected",
+			baseURL:    "http://user:" + "url-secret" + "@localhost:4533?token=" + "url-secret",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "query strings and fragments are not allowed",
 		},
 		{
-			name:     "url with fragment rejected",
-			baseURL:  "http://localhost:4533#frag",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "url with bare query marker rejected",
+			baseURL:    "http://localhost:4533?",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "query strings and fragments are not allowed",
 		},
 		{
-			name:     "empty user",
-			baseURL:  "http://localhost:4533",
-			user:     "",
-			password: "secret",
-			wantErr:  true,
+			name:       "url with fragment and userinfo secret rejected",
+			baseURL:    "http://user:" + "url-secret" + "@localhost:4533#" + "url-secret",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "query strings and fragments are not allowed",
 		},
 		{
-			name:     "whitespace user",
-			baseURL:  "http://localhost:4533",
-			user:     "   ",
-			password: "secret",
-			wantErr:  true,
+			name:       "empty user",
+			baseURL:    "http://localhost:4533",
+			user:       "",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "subsonic user is required",
 		},
 		{
-			name:     "empty password",
-			baseURL:  "http://localhost:4533",
-			user:     "admin",
-			password: "",
-			wantErr:  true,
+			name:       "whitespace user",
+			baseURL:    "http://localhost:4533",
+			user:       "   ",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "subsonic user is required",
+		},
+		{
+			name:       "empty password",
+			baseURL:    "http://localhost:4533",
+			user:       "admin",
+			password:   "",
+			wantErr:    true,
+			wantErrSub: "subsonic password is required",
 		},
 	}
 
@@ -158,6 +177,12 @@ func TestNewClient_Validation(t *testing.T) {
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got nil")
+				}
+				if tt.wantErrSub != "" && !strings.Contains(err.Error(), tt.wantErrSub) {
+					t.Fatalf("expected error containing %q, got %q", tt.wantErrSub, err.Error())
+				}
+				if strings.Contains(err.Error(), "url-secret") {
+					t.Fatalf("error leaked URL credential: %q", err.Error())
 				}
 				return
 			}

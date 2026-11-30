@@ -14,7 +14,7 @@
 
 ### Playlist Matching
 
-* **Option 1: Exact-Name + Case-Sensitive Owner Matching (Chosen)** — Index existing playlists where `Owner == ""` or `Owner == subsonicUser` by exact `[Moment] <Archetype>: <Title>`. Same-daypart re-runs (and re-dispatches after re-seeding) update the matching playlist ID in place with zero duplicates; daypart transitions create or update only the newly selected station titles without renaming prior daypart playlists. Exact owner equality avoids colliding with distinct case-variant accounts (such as `"admin"` vs. `"Admin"` on Gonic).
+* **Option 1: Exact-Name + Case-Sensitive Owner Matching (Chosen)** — Index existing playlists where `Owner == ""` or `Owner == subsonicUser` by exact `[Moment] <Archetype>: <Title>`. Across serialized dispatches, same-daypart re-runs (and re-dispatches after re-seeding) update the matching playlist ID in place with zero duplicates; daypart transitions create or update only the newly selected station titles without renaming prior daypart playlists. Exact owner equality avoids colliding with distinct case-variant accounts (such as `"admin"` vs. `"Admin"` on Gonic).
 * **Option 2: Archetype-Prefix Slot Reuse (`[Moment] <Archetype>: `)** — Maintain exactly 3 playlists in Navidrome by renaming each archetype slot in place when a new daypart selects a different station title. Rejected for Story 1 because renaming and overwriting an active playlist ID across daypart boundaries interrupts listeners mid-stream (conflicting with the planned `DRAINING`/`EXPIRED` `getNowPlaying` + `deletePlaylist` lifecycle) and behaves poorly on file-backed servers such as Gonic where `playlistId` encodes the on-disk `.m3u` filename.
 
 ### Track Replacement
@@ -36,8 +36,9 @@ Chosen options: **Exact-Name + Case-Sensitive Owner Matching** with **`createPla
 
 ### Consequences
 
-* **Good:** Same-daypart re-dispatches are strictly idempotent without duplicate playlists or client multi-request race windows.
+* **Good:** Serialized same-daypart re-dispatches are strictly idempotent without duplicate playlists or client multi-request race windows.
 * **Good:** Tracks under a playlist title never drift to a different station's tracks across daypart boundaries, preserving compatibility with future `DRAINING` playback protection.
 * **Good:** Ignores read-only public playlists owned by other Subsonic users, including case-distinct usernames.
+* **Bad:** OpenSubsonic `createPlaylist` has no conditional create-if-absent-by-name primitive, so overlapping concurrent `dispatch` processes targeting the same user can create duplicate initial playlists; callers/schedulers must serialize invocations (e.g., `systemd` `Type=oneshot` or `flock(1)`).
 * **Bad:** Server-side errors during `createPlaylist?playlistId=` do not guarantee previous tracks remain intact on all backends (for example, file-backed servers such as Gonic truncate the `.m3u` playlist file before writing replacement entries).
 * **Bad:** Until a follow-up story implements `DRAINING`/`EXPIRED` reaping via `getNowPlaying` and `deletePlaylist`, cycling through all dayparts leaves up to all 6 `[Moment]` seed playlists present in Navidrome (one per seeded station title, with zero duplicates).

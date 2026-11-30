@@ -36,6 +36,8 @@ go build ./cmd/audiomoments
 ./audiomoments dispatch
 ```
 
+Serialize overlapping `seed` or `dispatch` invocations in your scheduler (for example via `systemd` `Type=oneshot` or `flock`): `seed` atomically replaces station files and `dispatch` reads `STATION_BANK_PATH` (`:ro`-compatible) before calling OpenSubsonic's non-conditional `createPlaylist` endpoint.
+
 ---
 
 ## Timezone & Travel Notice
