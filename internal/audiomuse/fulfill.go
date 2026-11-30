@@ -61,7 +61,11 @@ func FulfillSeedStations(ctx context.Context, client *Client, bankDir string, tr
 		fulfilled = append(fulfilled, s)
 	}
 
-	if err := commitStations(trimmedDir, fulfilled); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("fulfill seed stations: %w", err)
+	}
+
+	if err := commitStations(ctx, trimmedDir, fulfilled); err != nil {
 		return nil, fmt.Errorf("fulfill seed stations: %w", err)
 	}
 
@@ -76,7 +80,7 @@ type committedStation struct {
 	committedInfo os.FileInfo
 }
 
-func commitStations(bankDir string, stations []station.Station) error {
+func commitStations(ctx context.Context, bankDir string, stations []station.Station) error {
 	if err := os.MkdirAll(bankDir, 0o750); err != nil {
 		return fmt.Errorf("create station bank dir %q: %w", bankDir, err)
 	}
@@ -93,6 +97,10 @@ func commitStations(bankDir string, stations []station.Station) error {
 		if err := station.SaveFile(stageDir, s); err != nil {
 			return err
 		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	committed := make([]committedStation, 0, len(stations))

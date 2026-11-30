@@ -114,7 +114,7 @@ func (c *Client) Health(ctx context.Context) error {
 		return fmt.Errorf("audiomuse /api/health: decode JSON response: %w", err)
 	}
 	if payload.Status != "ok" {
-		return fmt.Errorf("audiomuse /api/health: unexpected status %q", payload.Status)
+		return errors.New("audiomuse /api/health: unexpected health status")
 	}
 	return nil
 }
@@ -146,24 +146,30 @@ func (c *Client) SearchByText(ctx context.Context, query string, limit int) ([]T
 		return nil, err
 	}
 
+	var envelope struct {
+		Results json.RawMessage `json:"results"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return nil, fmt.Errorf("audiomuse /api/clap/search: decode JSON response: %w", err)
+	}
+	trimmedResults := bytes.TrimSpace(envelope.Results)
+	if len(trimmedResults) == 0 || bytes.Equal(trimmedResults, []byte("null")) {
+		return nil, errors.New("audiomuse /api/clap/search: missing results array in response")
+	}
+
 	type rawTrack struct {
 		ItemID     json.RawMessage `json:"item_id"`
 		Title      string          `json:"title"`
 		Author     string          `json:"author"`
 		Similarity float64         `json:"similarity"`
 	}
-	var respPayload struct {
-		Results []rawTrack `json:"results"`
-	}
-	if err := json.Unmarshal(data, &respPayload); err != nil {
-		return nil, fmt.Errorf("audiomuse /api/clap/search: decode JSON response: %w", err)
-	}
-	if respPayload.Results == nil {
-		return nil, errors.New("audiomuse /api/clap/search: missing results array in response")
+	var rawTracks []rawTrack
+	if err := json.Unmarshal(trimmedResults, &rawTracks); err != nil {
+		return nil, fmt.Errorf("audiomuse /api/clap/search: decode results array: %w", err)
 	}
 
-	tracks := make([]Track, len(respPayload.Results))
-	for i, rt := range respPayload.Results {
+	tracks := make([]Track, len(rawTracks))
+	for i, rt := range rawTracks {
 		if err := validateRawJSONString(rt.ItemID); err != nil {
 			return nil, fmt.Errorf("audiomuse /api/clap/search: results[%d].item_id %w", i, err)
 		}
@@ -318,10 +324,14 @@ func (e *redactedError) Error() string { return e.msg }
 func (e *redactedError) Unwrap() error { return e.err }
 
 func (c *Client) redact(s string) string {
-	if c.apiToken == "" || s == "" {
+	if c.apiToken == "" || s == "" || !strings.Contains(s, c.apiToken) {
 		return s
 	}
-	return strings.ReplaceAll(s, c.apiToken, "REDACTED")
+	redacted := strings.ReplaceAll(s, c.apiToken, "REDACTED")
+	if strings.Contains(redacted, c.apiToken) {
+		return ""
+	}
+	return redacted
 }
 
 func (c *Client) scrubError(path string, err error) error {
@@ -334,8 +344,14 @@ func (c *Client) scrubError(path string, err error) error {
 		inner = urlErr.Err
 	}
 
-	redacted := c.redact(inner.Error())
-	if redacted != inner.Error() {
+	if c.apiToken != "" && strings.Contains(inner.Error(), c.apiToken) {
+		redacted := c.redact(inner.Error())
+		if redacted == "" {
+			return &redactedError{
+				msg: fmt.Sprintf("audiomuse %s: transport error", path),
+				err: inner,
+			}
+		}
 		return &redactedError{
 			msg: fmt.Sprintf("audiomuse %s: %s", path, redacted),
 			err: inner,

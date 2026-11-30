@@ -195,10 +195,15 @@ func TestClient_BasePathPrefix(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var paths []string
+			var (
+				mu    sync.Mutex
+				paths []string
+			)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				escaped := r.URL.EscapedPath()
+				mu.Lock()
 				paths = append(paths, r.Method+" "+escaped)
+				mu.Unlock()
 				switch escaped {
 				case tt.wantHealthPath:
 					writeJSON(t, w, http.StatusOK, healthOK)
@@ -227,8 +232,11 @@ func TestClient_BasePathPrefix(t *testing.T) {
 				"GET " + tt.wantHealthPath,
 				"POST " + tt.wantSearchPath,
 			}
-			if !reflect.DeepEqual(paths, want) {
-				t.Errorf("request sequence = %v, want %v", paths, want)
+			mu.Lock()
+			gotPaths := append([]string(nil), paths...)
+			mu.Unlock()
+			if !reflect.DeepEqual(gotPaths, want) {
+				t.Errorf("request sequence = %v, want %v", gotPaths, want)
 			}
 		})
 	}
@@ -239,9 +247,14 @@ func TestClient_AuthHeader(t *testing.T) {
 	searchOK := loadFixture(t, "clap_search_ok.json")
 
 	t.Run("sends Bearer header when token is configured", func(t *testing.T) {
-		var gotHeaders []string
+		var (
+			mu         sync.Mutex
+			gotHeaders []string
+		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
 			gotHeaders = append(gotHeaders, r.Header.Get("Authorization"))
+			mu.Unlock()
 			switch r.URL.Path {
 			case "/api/health":
 				writeJSON(t, w, http.StatusOK, healthOK)
@@ -266,15 +279,19 @@ func TestClient_AuthHeader(t *testing.T) {
 		}
 
 		want := []string{"Bearer test-api-token", "Bearer test-api-token"}
-		if !reflect.DeepEqual(gotHeaders, want) {
-			t.Errorf("Authorization headers = %v, want %v", gotHeaders, want)
+		mu.Lock()
+		got := append([]string(nil), gotHeaders...)
+		mu.Unlock()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("Authorization headers = %v, want %v", got, want)
 		}
 	})
 
 	t.Run("omits Authorization header when token is empty", func(t *testing.T) {
-		var authPresent bool
+		var authPresent atomic.Bool
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, authPresent = r.Header["Authorization"]
+			_, present := r.Header["Authorization"]
+			authPresent.Store(present)
 			writeJSON(t, w, http.StatusOK, searchOK)
 		}))
 		defer srv.Close()
@@ -286,7 +303,7 @@ func TestClient_AuthHeader(t *testing.T) {
 		if _, err := client.SearchByText(context.Background(), "ambient piano", 5); err != nil {
 			t.Fatalf("SearchByText failed: %v", err)
 		}
-		if authPresent {
+		if authPresent.Load() {
 			t.Error("expected Authorization header to be omitted when token is empty")
 		}
 	})
@@ -366,6 +383,78 @@ func TestClient_AuthHeader(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("suppresses text when token equals REDACTED", func(t *testing.T) {
+		const authValue = "REDACTED"
+
+		t.Run("transport error", func(t *testing.T) {
+			sentinel := errors.New("upstream rejected Bearer " + authValue)
+			httpClient := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					return nil, &url.Error{
+						Op:  "Post",
+						URL: req.URL.String(),
+						Err: sentinel,
+					}
+				}),
+			}
+
+			client, err := audiomuse.NewClient("https://audio.example.com", authValue, httpClient)
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+
+			_, err = client.SearchByText(context.Background(), "ambient piano", 5)
+			if err == nil {
+				t.Fatal("expected error from transport, got nil")
+			}
+			if strings.Contains(err.Error(), authValue) {
+				t.Errorf("error string %q leaked token %q", err.Error(), authValue)
+			}
+			if !errors.Is(err, sentinel) {
+				t.Errorf("expected wrapped sentinel error to remain discoverable via errors.Is")
+			}
+		})
+
+		t.Run("non-200 APIError", func(t *testing.T) {
+			errPayload, err := json.Marshal(map[string]any{
+				"error_code":    1005,
+				"error_class":   "Auth failed for " + authValue,
+				"error_message": "Invalid Bearer " + authValue,
+				"error":         "rejected " + authValue,
+			})
+			if err != nil {
+				t.Fatalf("marshal error payload: %v", err)
+			}
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, http.StatusUnauthorized, errPayload)
+			}))
+			defer srv.Close()
+
+			client, err := audiomuse.NewClient(srv.URL, authValue, srv.Client())
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+
+			_, err = client.SearchByText(context.Background(), "ambient piano", 5)
+			var apiErr *audiomuse.APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("expected *audiomuse.APIError, got %T (%v)", err, err)
+			}
+			if apiErr.StatusCode != http.StatusUnauthorized {
+				t.Errorf("StatusCode = %d, want 401", apiErr.StatusCode)
+			}
+			if apiErr.Code != 1005 {
+				t.Errorf("Code = %d, want 1005", apiErr.Code)
+			}
+			for _, got := range []string{apiErr.Class, apiErr.Message, apiErr.Detail, err.Error()} {
+				if strings.Contains(got, authValue) {
+					t.Errorf("APIError retained token in %q", got)
+				}
+			}
+		})
+	})
 }
 
 func TestClient_Health(t *testing.T) {
@@ -395,19 +484,24 @@ func TestClient_Health(t *testing.T) {
 		}
 	})
 
-	t.Run("HTTP 200 unexpected status value", func(t *testing.T) {
+	t.Run("HTTP 200 unexpected status value does not echo server value", func(t *testing.T) {
+		const tokenVal = "health-echoed-token-val"
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"degraded"}`))
+			_, _ = fmt.Fprintf(w, `{"status":%q}`, tokenVal)
 		}))
 		defer srv.Close()
 
-		client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+		client, err := audiomuse.NewClient(srv.URL, tokenVal, srv.Client())
 		if err != nil {
 			t.Fatalf("NewClient failed: %v", err)
 		}
-		if err := client.Health(context.Background()); err == nil {
+		err = client.Health(context.Background())
+		if err == nil {
 			t.Fatal("expected error for non-ok health status")
+		}
+		if strings.Contains(err.Error(), tokenVal) {
+			t.Errorf("Health error leaked server status value: %q", err.Error())
 		}
 	})
 
@@ -454,6 +548,7 @@ func TestClient_SearchByText(t *testing.T) {
 
 	t.Run("happy path request contract and decoded tracks", func(t *testing.T) {
 		var (
+			mu             sync.Mutex
 			gotContentType string
 			gotAccept      string
 			gotBody        map[string]any
@@ -465,19 +560,23 @@ func TestClient_SearchByText(t *testing.T) {
 			if r.URL.Path != "/api/clap/search" {
 				t.Errorf("expected /api/clap/search, got %q", r.URL.Path)
 			}
-			gotContentType = r.Header.Get("Content-Type")
-			gotAccept = r.Header.Get("Accept")
 			bodyBytes, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Errorf("read request body: %v", err)
 				http.Error(w, "read request body failed", http.StatusInternalServerError)
 				return
 			}
-			if err := json.Unmarshal(bodyBytes, &gotBody); err != nil {
+			var decoded map[string]any
+			if err := json.Unmarshal(bodyBytes, &decoded); err != nil {
 				t.Errorf("decode request body: %v", err)
 				http.Error(w, "invalid JSON request body", http.StatusBadRequest)
 				return
 			}
+			mu.Lock()
+			gotContentType = r.Header.Get("Content-Type")
+			gotAccept = r.Header.Get("Accept")
+			gotBody = decoded
+			mu.Unlock()
 			writeJSON(t, w, http.StatusOK, searchOK)
 		}))
 		defer srv.Close()
@@ -492,18 +591,23 @@ func TestClient_SearchByText(t *testing.T) {
 			t.Fatalf("SearchByText failed: %v", err)
 		}
 
-		if gotContentType != "application/json" {
-			t.Errorf("expected Content-Type application/json, got %q", gotContentType)
+		mu.Lock()
+		contentType := gotContentType
+		accept := gotAccept
+		body := gotBody
+		mu.Unlock()
+		if contentType != "application/json" {
+			t.Errorf("expected Content-Type application/json, got %q", contentType)
 		}
-		if gotAccept != "application/json" {
-			t.Errorf("expected Accept application/json, got %q", gotAccept)
+		if accept != "application/json" {
+			t.Errorf("expected Accept application/json, got %q", accept)
 		}
 		wantBody := map[string]any{
 			"query": "Upbeat morning indie rock",
 			"limit": float64(25),
 		}
-		if !reflect.DeepEqual(gotBody, wantBody) {
-			t.Errorf("request JSON = %#v, want %#v", gotBody, wantBody)
+		if !reflect.DeepEqual(body, wantBody) {
+			t.Errorf("request JSON = %#v, want %#v", body, wantBody)
 		}
 
 		wantTracks := []audiomuse.Track{
@@ -555,6 +659,22 @@ func TestClient_SearchByText(t *testing.T) {
 			if err == nil {
 				t.Errorf("expected error for body %s, got nil", body)
 			}
+		}
+	})
+
+	t.Run("duplicate results member cannot carry over earlier item_id", func(t *testing.T) {
+		payload := []byte(`{"results":[{"item_id":"old"}],"results":[{"title":"New"}]}`)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(t, w, http.StatusOK, payload)
+		}))
+		defer srv.Close()
+
+		client, err := audiomuse.NewClient(srv.URL, "", srv.Client())
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		if _, err := client.SearchByText(context.Background(), "ambient piano", 10); err == nil {
+			t.Fatal("expected error when replacement results object omits item_id")
 		}
 	})
 

@@ -100,7 +100,10 @@ func TestFulfillSeedStations_HappyPathAndCustomLimit(t *testing.T) {
 		if len(got) != len(seeds) {
 			t.Fatalf("got %d stations, want %d", len(got), len(seeds))
 		}
-		for i, lim := range seenLimits {
+		mu.Lock()
+		gotLimits := append([]int(nil), seenLimits...)
+		mu.Unlock()
+		for i, lim := range gotLimits {
 			if lim != wantSentLimit {
 				t.Errorf("request %d sent limit %d, want %d", i, lim, wantSentLimit)
 			}
@@ -451,6 +454,76 @@ func TestFulfillSeedStations_AtomicFailureLeavesNoFiles(t *testing.T) {
 			t.Errorf("expected 0 files written on context cancellation, found %d", len(entries))
 		}
 	})
+
+	t.Run("context canceled after final search before publishing writes zero files", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			results := make([]audiomuse.Track, 5)
+			for i := range results {
+				results[i] = audiomuse.Track{ItemID: fmt.Sprintf("tr-%d", i+1)}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"query": "q", "count": 5, "results": results})
+		}))
+		defer srv.Close()
+
+		httpClient := srv.Client()
+		httpClient.Transport = &cancelOnSixthCloseTransport{
+			base:   httpClient.Transport,
+			cancel: cancel,
+		}
+		client, err := audiomuse.NewClient(srv.URL, "", httpClient)
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+
+		bankDir := t.TempDir()
+		_, err = audiomuse.FulfillSeedStations(ctx, client, bankDir, 10)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+
+		entries, err := os.ReadDir(bankDir)
+		if err != nil {
+			t.Fatalf("ReadDir failed: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("expected 0 files written when canceled before commit, found %d", len(entries))
+		}
+	})
+}
+
+type cancelOnSixthCloseTransport struct {
+	base   http.RoundTripper
+	calls  atomic.Int32
+	cancel context.CancelFunc
+}
+
+func (t *cancelOnSixthCloseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	if t.calls.Add(1) == 6 {
+		resp.Body = &cancelOnCloseBody{
+			ReadCloser: resp.Body,
+			cancel:     t.cancel,
+		}
+	}
+	return resp, nil
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 func TestFulfillSeedStations_CommitFailurePreservesExistingBank(t *testing.T) {
