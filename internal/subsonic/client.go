@@ -122,6 +122,11 @@ func NewClient(baseURL, user, password string, httpClient *http.Client) (*Client
 	}, nil
 }
 
+// User returns the authenticated Subsonic username configured on the client.
+func (c *Client) User() string {
+	return c.user
+}
+
 // Ping verifies server connectivity and authentication credentials.
 func (c *Client) Ping(ctx context.Context) error {
 	_, err := c.do(ctx, "ping", nil, true)
@@ -149,11 +154,8 @@ func (c *Client) CreatePlaylist(ctx context.Context, name string, songIDs []stri
 
 	q := url.Values{}
 	q.Set("name", name)
-	for i, songID := range songIDs {
-		if strings.TrimSpace(songID) == "" {
-			return nil, fmt.Errorf("subsonic createPlaylist: songIDs[%d] must be non-blank", i)
-		}
-		q.Add("songId", songID)
+	if err := addSongIDs(q, "createPlaylist", songIDs); err != nil {
+		return nil, err
 	}
 
 	resp, err := c.do(ctx, "createPlaylist", q, false)
@@ -161,6 +163,38 @@ func (c *Client) CreatePlaylist(ctx context.Context, name string, songIDs []stri
 		return nil, err
 	}
 	return resp.Playlist, nil
+}
+
+// ReplacePlaylist replaces the track list of an existing playlist in a single createPlaylist request.
+// Server-side failure does not guarantee previous tracks remain intact on all backends (for example,
+// file-backed servers that truncate the playlist file before writing replacement entries).
+// Servers running legacy Subsonic <= 1.14.0 may omit the updated playlist object and return (nil, nil).
+func (c *Client) ReplacePlaylist(ctx context.Context, playlistID string, songIDs []string) (*Playlist, error) {
+	if strings.TrimSpace(playlistID) == "" {
+		return nil, errors.New("subsonic replacePlaylist: playlist ID is required")
+	}
+
+	q := url.Values{}
+	q.Set("playlistId", playlistID)
+	if err := addSongIDs(q, "replacePlaylist", songIDs); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.do(ctx, "createPlaylist", q, false)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Playlist, nil
+}
+
+func addSongIDs(q url.Values, op string, songIDs []string) error {
+	for i, songID := range songIDs {
+		if strings.TrimSpace(songID) == "" {
+			return fmt.Errorf("subsonic %s: songIDs[%d] must be non-blank", op, i)
+		}
+		q.Add("songId", songID)
+	}
+	return nil
 }
 
 // UpdatePlaylist updates metadata or tracks for an existing playlist.

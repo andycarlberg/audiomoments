@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -24,12 +25,53 @@ type Config struct {
 	Location          *time.Location
 }
 
+// SeedConfig encapsulates the environment settings required to fulfill seed stations via AudioMuse-AI.
+type SeedConfig struct {
+	AudioMuseURL      string
+	AudioMuseAPIToken string
+	StationBankPath   string
+}
+
 func parseHTTPBaseURL(envName, raw string) (*url.URL, string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return nil, "", fmt.Errorf("invalid %s %q: must be a valid http or https URL", envName, raw)
+		return nil, "", fmt.Errorf("invalid %s: must be a valid http or https URL", envName)
 	}
 	return parsed, strings.TrimRight(raw, "/"), nil
+}
+
+func loadAudioMuseSettings(requireURL bool) (string, string, error) {
+	rawAudioMuseURL := strings.TrimSpace(os.Getenv("AUDIOMUSE_URL"))
+	audioMuseURL := ""
+	if rawAudioMuseURL == "" {
+		if requireURL {
+			return "", "", errors.New("AUDIOMUSE_URL is required")
+		}
+	} else {
+		parsedAudioMuseURL, trimmed, err := parseHTTPBaseURL("AUDIOMUSE_URL", rawAudioMuseURL)
+		if err != nil {
+			return "", "", err
+		}
+		if parsedAudioMuseURL.RawQuery != "" || parsedAudioMuseURL.ForceQuery || parsedAudioMuseURL.Fragment != "" {
+			return "", "", errors.New("invalid AUDIOMUSE_URL: query strings and fragments are not allowed")
+		}
+		audioMuseURL = trimmed
+	}
+
+	audioMuseAPIToken := strings.TrimSpace(os.Getenv("AUDIOMUSE_API_TOKEN"))
+	if strings.ContainsAny(audioMuseAPIToken, "\r\n") {
+		return "", "", errors.New("invalid AUDIOMUSE_API_TOKEN: must not contain control characters")
+	}
+
+	return audioMuseURL, audioMuseAPIToken, nil
+}
+
+func loadStationBankPath() string {
+	stationBankPath := strings.TrimSpace(os.Getenv("STATION_BANK_PATH"))
+	if stationBankPath == "" {
+		return DefaultStationBankPath
+	}
+	return stationBankPath
 }
 
 // Load populates configuration from the process environment, validating required fields
@@ -54,28 +96,12 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("SUBSONIC_PASSWORD is required")
 	}
 
-	rawAudioMuseURL := strings.TrimSpace(os.Getenv("AUDIOMUSE_URL"))
-	audioMuseURL := ""
-	if rawAudioMuseURL != "" {
-		parsedAudioMuseURL, trimmed, err := parseHTTPBaseURL("AUDIOMUSE_URL", rawAudioMuseURL)
-		if err != nil {
-			return nil, err
-		}
-		if parsedAudioMuseURL.RawQuery != "" || parsedAudioMuseURL.ForceQuery || parsedAudioMuseURL.Fragment != "" {
-			return nil, fmt.Errorf("invalid AUDIOMUSE_URL %q: query strings and fragments are not allowed", rawAudioMuseURL)
-		}
-		audioMuseURL = trimmed
+	audioMuseURL, audioMuseAPIToken, err := loadAudioMuseSettings(false)
+	if err != nil {
+		return nil, err
 	}
 
-	audioMuseAPIToken := strings.TrimSpace(os.Getenv("AUDIOMUSE_API_TOKEN"))
-	if strings.ContainsAny(audioMuseAPIToken, "\r\n") {
-		return nil, fmt.Errorf("invalid AUDIOMUSE_API_TOKEN: must not contain control characters")
-	}
-
-	stationBankPath := strings.TrimSpace(os.Getenv("STATION_BANK_PATH"))
-	if stationBankPath == "" {
-		stationBankPath = DefaultStationBankPath
-	}
+	stationBankPath := loadStationBankPath()
 
 	tzStr := strings.TrimSpace(os.Getenv("TIMEZONE"))
 	var loc *time.Location
@@ -99,5 +125,19 @@ func Load() (*Config, error) {
 		StationBankPath:   stationBankPath,
 		Timezone:          tzStr,
 		Location:          loc,
+	}, nil
+}
+
+// LoadSeed populates and validates AudioMuse-AI seed fulfillment configuration from the environment.
+func LoadSeed() (*SeedConfig, error) {
+	audioMuseURL, audioMuseAPIToken, err := loadAudioMuseSettings(true)
+	if err != nil {
+		return nil, err
+	}
+
+	return &SeedConfig{
+		AudioMuseURL:      audioMuseURL,
+		AudioMuseAPIToken: audioMuseAPIToken,
+		StationBankPath:   loadStationBankPath(),
 	}, nil
 }
