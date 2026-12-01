@@ -12,13 +12,31 @@ AudioMoments is configured via environment variables:
 
 | Variable | Description | Default | Required |
 | :--- | :--- | :--- | :--- |
-| `SUBSONIC_URL` | Base URL of your Subsonic server (e.g. `http://localhost:4533`). | — | **Yes** |
-| `SUBSONIC_USER` | Subsonic username. | — | **Yes** |
-| `SUBSONIC_PASSWORD` | Subsonic user password. | — | **Yes** |
-| `AUDIOMUSE_URL` | Base URL of your AudioMuse-AI server (e.g. `http://localhost:8000`). Required for seed station fulfillment; its default configured media server must index the same OpenSubsonic library as `SUBSONIC_URL` so resolved track IDs play on dispatch. | — | No |
+| `SUBSONIC_URL` | Base URL of your Subsonic server (e.g. `http://localhost:4533`). | — | **Yes** (`dispatch`) |
+| `SUBSONIC_USER` | Subsonic username. | — | **Yes** (`dispatch`) |
+| `SUBSONIC_PASSWORD` | Subsonic user password. | — | **Yes** (`dispatch`) |
+| `AUDIOMUSE_URL` | Base URL of your AudioMuse-AI server (e.g. `http://localhost:8000`). Required for `seed` fulfillment; its default configured media server must index the same OpenSubsonic library as `SUBSONIC_URL` so resolved track IDs play on dispatch. | — | **Yes** (`seed`) |
 | `AUDIOMUSE_API_TOKEN` | Bearer API token for AudioMuse-AI when authentication is enabled (AudioMuse default). | — | No |
 | `STATION_BANK_PATH` | Path to directory containing station JSON definitions. | `./stations` | No |
 | `TIMEZONE` | IANA timezone name (e.g. `America/Chicago`, `Europe/London`). | System Local | No |
+
+---
+
+## Usage
+
+Build the standalone binary and run `seed` (once or after library rescans) followed by `dispatch` (at daypart boundaries or on demand):
+
+```bash
+go build ./cmd/audiomoments
+
+# 1. Populate STATION_BANK_PATH from AudioMuse-AI (requires AUDIOMUSE_URL)
+./audiomoments seed
+
+# 2. Evaluate active moment in TIMEZONE and sync [Moment] playlists to Subsonic
+./audiomoments dispatch
+```
+
+Serialize overlapping `seed` or `dispatch` invocations in your scheduler (for example via `systemd` `Type=oneshot` or `flock`): `seed` atomically replaces station files and `dispatch` reads `STATION_BANK_PATH` (`:ro`-compatible) before calling OpenSubsonic's non-conditional `createPlaylist` endpoint.
 
 ---
 
@@ -64,3 +82,4 @@ make verify
 - [ADR-0002: Standalone Subsonic Sidecar in Go](docs/decisions/0002-standalone-go-sidecar.md)
 - [ADR-0003: Stdlib-Only OpenSubsonic REST Client](docs/decisions/0003-stdlib-subsonic-client.md)
 - [ADR-0004: AudioMuse CLAP Text Search for Seed Station Fulfillment](docs/decisions/0004-audiomuse-clap-search.md)
+- [ADR-0005: Exact-Name Playlist Matching and Single-Request Subsonic Track Replacement](docs/decisions/0005-idempotent-playlist-sync.md)

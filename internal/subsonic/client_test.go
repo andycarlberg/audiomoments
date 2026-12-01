@@ -60,6 +60,7 @@ func TestNewClient_Validation(t *testing.T) {
 		password   string
 		httpClient *http.Client
 		wantErr    bool
+		wantErrSub string
 	}{
 		{
 			name:     "valid http url with trailing slash and nil httpClient",
@@ -81,74 +82,92 @@ func TestNewClient_Validation(t *testing.T) {
 			password: "   ",
 		},
 		{
-			name:     "empty url",
-			baseURL:  "",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "empty url",
+			baseURL:    "",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "subsonic base URL is required",
 		},
 		{
-			name:     "whitespace url",
-			baseURL:  "   ",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "whitespace url",
+			baseURL:    "   ",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "subsonic base URL is required",
 		},
 		{
-			name:     "missing scheme",
-			baseURL:  "localhost:4533",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "missing scheme",
+			baseURL:    "localhost:4533",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "must be a valid http or https URL",
 		},
 		{
-			name:     "unsupported scheme ftp",
-			baseURL:  "ftp://localhost:4533",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "unsupported scheme ftp with userinfo secret",
+			baseURL:    "ftp://user:" + "url-secret" + "@localhost:4533",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "must be a valid http or https URL",
 		},
 		{
-			name:     "missing host",
-			baseURL:  "http://",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "missing host",
+			baseURL:    "http://",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "must be a valid http or https URL",
 		},
 		{
-			name:     "url with query string rejected",
-			baseURL:  "http://localhost:4533?foo=bar",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "url with query string and userinfo secret rejected",
+			baseURL:    "http://user:" + "url-secret" + "@localhost:4533?token=" + "url-secret",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "query strings and fragments are not allowed",
 		},
 		{
-			name:     "url with fragment rejected",
-			baseURL:  "http://localhost:4533#frag",
-			user:     "admin",
-			password: "secret",
-			wantErr:  true,
+			name:       "url with bare query marker rejected",
+			baseURL:    "http://localhost:4533?",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "query strings and fragments are not allowed",
 		},
 		{
-			name:     "empty user",
-			baseURL:  "http://localhost:4533",
-			user:     "",
-			password: "secret",
-			wantErr:  true,
+			name:       "url with fragment and userinfo secret rejected",
+			baseURL:    "http://user:" + "url-secret" + "@localhost:4533#" + "url-secret",
+			user:       "admin",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "query strings and fragments are not allowed",
 		},
 		{
-			name:     "whitespace user",
-			baseURL:  "http://localhost:4533",
-			user:     "   ",
-			password: "secret",
-			wantErr:  true,
+			name:       "empty user",
+			baseURL:    "http://localhost:4533",
+			user:       "",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "subsonic user is required",
 		},
 		{
-			name:     "empty password",
-			baseURL:  "http://localhost:4533",
-			user:     "admin",
-			password: "",
-			wantErr:  true,
+			name:       "whitespace user",
+			baseURL:    "http://localhost:4533",
+			user:       "   ",
+			password:   "secret",
+			wantErr:    true,
+			wantErrSub: "subsonic user is required",
+		},
+		{
+			name:       "empty password",
+			baseURL:    "http://localhost:4533",
+			user:       "admin",
+			password:   "",
+			wantErr:    true,
+			wantErrSub: "subsonic password is required",
 		},
 	}
 
@@ -158,6 +177,12 @@ func TestNewClient_Validation(t *testing.T) {
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got nil")
+				}
+				if tt.wantErrSub != "" && !strings.Contains(err.Error(), tt.wantErrSub) {
+					t.Fatalf("expected error containing %q, got %q", tt.wantErrSub, err.Error())
+				}
+				if strings.Contains(err.Error(), "url-secret") {
+					t.Fatalf("error leaked URL credential: %q", err.Error())
 				}
 				return
 			}
@@ -184,6 +209,16 @@ func TestNewClient_Validation(t *testing.T) {
 			t.Fatalf("Ping with default httpClient failed: %v", err)
 		}
 	})
+}
+
+func TestClient_User(t *testing.T) {
+	client, err := subsonic.NewClient("http://localhost:4533", "  admin  ", "secret", nil)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	if got := client.User(); got != "admin" {
+		t.Fatalf("expected trimmed User() %q, got %q", "admin", got)
+	}
 }
 
 func TestClient_AuthContract(t *testing.T) {
@@ -840,6 +875,212 @@ func TestClient_CreatePlaylist(t *testing.T) {
 	})
 }
 
+func TestClient_ReplacePlaylist(t *testing.T) {
+	t.Run("overwrites existing playlist with ordered songId params", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Errorf("expected GET, got %s", r.Method)
+			}
+			if r.URL.Path != "/rest/createPlaylist.view" {
+				t.Errorf("expected /rest/createPlaylist.view, got %q", r.URL.Path)
+			}
+			if r.ContentLength != 0 {
+				t.Errorf("expected ContentLength 0, got %d", r.ContentLength)
+			}
+			if len(r.TransferEncoding) != 0 {
+				t.Errorf("expected empty TransferEncoding, got %v", r.TransferEncoding)
+			}
+			q := r.URL.Query()
+			if got := q.Get("playlistId"); got != "pl-created-001" {
+				t.Errorf("expected playlistId=pl-created-001, got %q", got)
+			}
+			if q.Has("name") {
+				t.Errorf("expected name parameter to be omitted, got %q", q.Get("name"))
+			}
+			if got := q.Get("u"); got != "admin" {
+				t.Errorf("expected u=admin, got %q", got)
+			}
+			if got := q.Get("v"); got != subsonic.DefaultAPIVersion {
+				t.Errorf("expected v=%q, got %q", subsonic.DefaultAPIVersion, got)
+			}
+			if got := q.Get("c"); got != subsonic.DefaultClientName {
+				t.Errorf("expected c=%q, got %q", subsonic.DefaultClientName, got)
+			}
+			if got := q.Get("f"); got != "json" {
+				t.Errorf("expected f=json, got %q", got)
+			}
+			if q.Get("s") == "" || q.Get("t") == "" {
+				t.Errorf("expected auth token and salt query params, got s=%q t=%q", q.Get("s"), q.Get("t"))
+			}
+			wantSongs := []string{"tr-202", "tr-101"}
+			if gotSongs := q["songId"]; !reflect.DeepEqual(gotSongs, wantSongs) {
+				t.Errorf("expected songId=%v, got %v", wantSongs, gotSongs)
+			}
+			writeFixture(t, w, "create_playlist_ok.json")
+		}))
+		defer srv.Close()
+
+		client, err := subsonic.NewClient(srv.URL, "admin", "secret", srv.Client())
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+
+		got, err := client.ReplacePlaylist(context.Background(), "pl-created-001", []string{"tr-202", "tr-101"})
+		if err != nil {
+			t.Fatalf("ReplacePlaylist failed: %v", err)
+		}
+
+		want := &subsonic.Playlist{
+			ID:        "pl-created-001",
+			Name:      "[Moment] Focus: Deep Work Synth & Pulse",
+			Comment:   "",
+			Owner:     "admin",
+			Public:    false,
+			SongCount: 2,
+			Duration:  420,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("ReplacePlaylist mismatch:\n got: %+v\nwant: %+v", got, want)
+		}
+	})
+
+	t.Run("empty songIDs omits songId parameter", func(t *testing.T) {
+		for _, songs := range [][]string{nil, {}} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if got := q.Get("playlistId"); got != "pl-empty-001" {
+					t.Errorf("expected playlistId=pl-empty-001, got %q", got)
+				}
+				if q.Has("songId") {
+					t.Errorf("expected songId parameter to be omitted, got %v", q["songId"])
+				}
+				writeFixture(t, w, "create_playlist_ok.json")
+			}))
+
+			client, err := subsonic.NewClient(srv.URL, "admin", "secret", srv.Client())
+			if err != nil {
+				srv.Close()
+				t.Fatalf("NewClient failed: %v", err)
+			}
+
+			if _, err := client.ReplacePlaylist(context.Background(), "pl-empty-001", songs); err != nil {
+				srv.Close()
+				t.Fatalf("ReplacePlaylist with empty songIDs failed: %v", err)
+			}
+			srv.Close()
+		}
+	})
+
+	t.Run("legacy server omitting playlist object returns nil without error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeFixture(t, w, "ping_ok.json")
+		}))
+		defer srv.Close()
+
+		client, err := subsonic.NewClient(srv.URL, "admin", "secret", srv.Client())
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+
+		got, err := client.ReplacePlaylist(context.Background(), "pl-legacy", []string{"tr-1"})
+		if err != nil {
+			t.Fatalf("ReplacePlaylist failed: %v", err)
+		}
+		if got != nil {
+			t.Errorf("expected nil Playlist for legacy response, got %+v", got)
+		}
+	})
+
+	t.Run("input validation fails before issuing HTTP request", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+			t.Fatal("unexpected HTTP request on invalid ReplacePlaylist input")
+		}))
+		defer srv.Close()
+
+		client, err := subsonic.NewClient(srv.URL, "admin", "secret", srv.Client())
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+
+		tests := []struct {
+			name       string
+			playlistID string
+			songIDs    []string
+		}{
+			{name: "empty playlistID", playlistID: "", songIDs: []string{"tr-1"}},
+			{name: "whitespace playlistID", playlistID: "   ", songIDs: []string{"tr-1"}},
+			{name: "empty songID", playlistID: "pl-1", songIDs: []string{"tr-1", ""}},
+			{name: "whitespace songID", playlistID: "pl-1", songIDs: []string{"   "}},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				if _, err := client.ReplacePlaylist(context.Background(), tt.playlistID, tt.songIDs); err == nil {
+					t.Fatal("expected validation error, got nil")
+				}
+			})
+		}
+	})
+
+	t.Run("API error envelope", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			fixture  string
+			wantCode int
+		}{
+			{name: "playlist not found", fixture: "error_not_found.json", wantCode: 70},
+			{name: "auth failure", fixture: "error_auth.json", wantCode: 40},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					writeFixture(t, w, tt.fixture)
+				}))
+				defer srv.Close()
+
+				client, err := subsonic.NewClient(srv.URL, "admin", "secret", srv.Client())
+				if err != nil {
+					t.Fatalf("NewClient failed: %v", err)
+				}
+
+				_, err = client.ReplacePlaylist(context.Background(), "pl-missing", []string{"tr-1"})
+				var apiErr *subsonic.APIError
+				if !errors.As(err, &apiErr) || apiErr.Code != tt.wantCode {
+					t.Fatalf("expected *subsonic.APIError code %d, got %v", tt.wantCode, err)
+				}
+			})
+		}
+	})
+
+	t.Run("canceled context fails and scrubs auth query params on transport error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return nil, fmt.Errorf("transport failed for %s: %w", req.URL.String(), req.Context().Err())
+			}),
+		}
+
+		client, err := subsonic.NewClient("http://subsonic.example.com", "admin", "secret", httpClient)
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+
+		_, err = client.ReplacePlaylist(ctx, "pl-1", []string{"tr-1"})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if strings.Contains(err.Error(), "t=") && !strings.Contains(err.Error(), "t=REDACTED") {
+			t.Fatalf("expected token redacted in error, got %q", err.Error())
+		}
+		if strings.Contains(err.Error(), "s=") && !strings.Contains(err.Error(), "s=REDACTED") {
+			t.Fatalf("expected salt redacted in error, got %q", err.Error())
+		}
+	})
+}
+
 func TestClient_UpdatePlaylist(t *testing.T) {
 	t.Run("all optional fields and repeated track params", func(t *testing.T) {
 		for _, pubVal := range []bool{true, false} {
@@ -1113,6 +1354,56 @@ func TestClient_MutationsNotReplayedOnReusedConnection(t *testing.T) {
 		mu.Unlock()
 		if len(gotAttempts) != 1 || !gotAttempts[0] {
 			t.Fatalf("expected 1 CreatePlaylist attempt on a reused connection, got %v", gotAttempts)
+		}
+	})
+
+	t.Run("ReplacePlaylist is not replayed when reused connection drops after commit", func(t *testing.T) {
+		var mutationCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/rest/ping.view":
+				writeFixture(t, w, "ping_ok.json")
+			case "/rest/createPlaylist.view":
+				mutationCount.Add(1)
+				dropConn(t, w)
+			default:
+				t.Errorf("unexpected path %q", r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+
+		client, err := subsonic.NewClient(srv.URL, "admin", "secret", srv.Client())
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		if err := client.Ping(context.Background()); err != nil {
+			t.Fatalf("initial Ping failed: %v", err)
+		}
+
+		var (
+			mu             sync.Mutex
+			reusedAttempts []bool
+		)
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				mu.Lock()
+				reusedAttempts = append(reusedAttempts, info.Reused)
+				mu.Unlock()
+			},
+		})
+
+		_, err = client.ReplacePlaylist(ctx, "pl-123", []string{"tr-1"})
+		if err == nil {
+			t.Fatal("expected error when server dropped connection")
+		}
+		if got := mutationCount.Load(); got != 1 {
+			t.Fatalf("expected exactly 1 createPlaylist execution, got %d", got)
+		}
+		mu.Lock()
+		gotAttempts := append([]bool(nil), reusedAttempts...)
+		mu.Unlock()
+		if len(gotAttempts) != 1 || !gotAttempts[0] {
+			t.Fatalf("expected 1 ReplacePlaylist attempt on a reused connection, got %v", gotAttempts)
 		}
 	})
 
